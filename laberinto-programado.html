@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laberinto programado (WebXR)</title>
+<style>
+  html,body{margin:0;height:100%;background:#12202b;overflow:hidden;font-family:system-ui,sans-serif}
+  #bar{position:fixed;top:10px;left:10px;right:10px;display:flex;gap:8px;flex-wrap:wrap;z-index:5}
+  button{font:600 16px system-ui;padding:10px 16px;border:0;border-radius:8px;background:#f2c14e;color:#12202b;cursor:pointer}
+  button:focus-visible{outline:3px solid #fff}
+  #ayuda{position:fixed;bottom:10px;left:10px;right:10px;color:#cfe3ee;font-size:14px;z-index:5}
+</style>
+</head>
+<body>
+<div id="bar">
+  <button id="vr" disabled>Entrar en VR</button>
+  <button id="bA">Laberinto A</button>
+  <button id="bB">Laberinto B</button>
+  <button id="bR">Reiniciar</button>
+</div>
+<div id="ayuda">Teclado: ↑ avanzar, ← → girar, R reiniciar. En las Quest: palanca arriba o gatillo = avanzar, palanca izquierda/derecha = girar, A/X = reiniciar, B/Y = cambiar laberinto.</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const CELL = 2, H = 2.6;
+// # pared, S inicio, E salida. dir inicial: 0 N, 1 E, 2 S, 3 O
+const MAPS = {
+  A: {dir: 2, color: 0x3d7ea6, rows: [
+    "#######",
+    "#S#...#",
+    "#.#.#.#",
+    "#...#.#",
+    "###.#.#",
+    "#...#E#",
+    "#######"]},
+  B: {dir: 0, color: 0xb5586f, rows: [
+    "#######",
+    "#...#E#",
+    "#.#.#.#",
+    "#.#...#",
+    "#.#.###",
+    "#S...##",
+    "#######"]}
+};
+const DX = [0,1,0,-1], DZ = [-1,0,1,0];
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x12202b);
+scene.fog = new THREE.Fog(0x12202b, 4, 16);
+const rig = new THREE.Group();
+const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.05, 50);
+camera.position.y = 1.6;
+rig.add(camera); scene.add(rig);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x334455, 1.1));
+
+// Panel de información (visible también dentro de las gafas)
+const cv = document.createElement('canvas'); cv.width = 512; cv.height = 256;
+const ctx = cv.getContext('2d'), tex = new THREE.CanvasTexture(cv);
+const hud = new THREE.Mesh(new THREE.PlaneGeometry(0.64, 0.32),
+  new THREE.MeshBasicMaterial({map: tex, transparent: true, depthTest: false}));
+hud.position.set(0, 1.2, -0.8); hud.renderOrder = 999;
+rig.add(hud);
+
+let world = new THREE.Group(); scene.add(world);
+let mapKey = 'A', gx, gz, dir, yaw, steps, bumps, log, won, anim = null;
+
+function loadMap(k) {
+  mapKey = k; scene.remove(world); world = new THREE.Group(); scene.add(world);
+  const m = MAPS[k], n = m.rows.length;
+  const wallMat = new THREE.MeshLambertMaterial({color: m.color});
+  const wall = new THREE.BoxGeometry(CELL, H, CELL);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(n*CELL, n*CELL),
+    new THREE.MeshLambertMaterial({color: 0x2b3b47}));
+  floor.rotation.x = -Math.PI/2; floor.position.set((n-1)*CELL/2, 0, (n-1)*CELL/2);
+  world.add(floor);
+  m.rows.forEach((row, r) => [...row].forEach((ch, c) => {
+    if (ch === '#') { const w = new THREE.Mesh(wall, wallMat); w.position.set(c*CELL, H/2, r*CELL); world.add(w); }
+    if (ch === 'S') { gx = c; gz = r; }
+    if (ch === 'E') {
+      const e = new THREE.Mesh(new THREE.CylinderGeometry(.6,.6,.05,32), new THREE.MeshBasicMaterial({color: 0x7dff9b}));
+      e.position.set(c*CELL, .03, r*CELL); world.add(e);
+      const l = new THREE.PointLight(0x7dff9b, 1.5, 5); l.position.set(c*CELL, 1.2, r*CELL); world.add(l);
+    }
+  }));
+  reset();
+}
+function reset() {
+  const m = MAPS[mapKey];
+  m.rows.forEach((row, r) => [...row].forEach((ch, c) => { if (ch === 'S') { gx = c; gz = r; } }));
+  dir = m.dir; yaw = -dir*Math.PI/2; steps = 0; bumps = 0; log = ''; won = false; anim = null;
+  rig.position.set(gx*CELL, 0, gz*CELL); rig.rotation.y = yaw; draw();
+}
+const cell = (c, r) => MAPS[mapKey].rows[r][c];
+
+function act(a) {
+  if (anim || won) return;
+  const from = {x: rig.position.x, z: rig.position.z, yaw};
+  let to = {...from};
+  if (a === 'F') {
+    const nx = gx + DX[dir], nz = gz + DZ[dir];
+    if (cell(nx, nz) === '#') { bumps++; log += '✖'; draw(); return; }
+    gx = nx; gz = nz; to.x = gx*CELL; to.z = gz*CELL; steps++; log += '↑';
+  } else if (a === 'L') { dir = (dir+3)%4; to.yaw += Math.PI/2; steps++; log += '←'; }
+  else if (a === 'R') { dir = (dir+1)%4; to.yaw -= Math.PI/2; steps++; log += '→'; }
+  anim = {t: 0, from, to};
+  yaw = to.yaw;
+}
+function draw() {
+  ctx.fillStyle = 'rgba(18,32,43,.88)'; ctx.fillRect(0,0,512,256);
+  ctx.fillStyle = '#f2c14e'; ctx.font = '700 38px system-ui';
+  ctx.fillText('Laberinto ' + mapKey + (won ? '  ¡Salida!' : ''), 20, 50);
+  ctx.fillStyle = '#fff'; ctx.font = '600 32px system-ui';
+  ctx.fillText('Pasos: ' + steps + '   Choques: ' + bumps, 20, 100);
+  ctx.font = '30px system-ui'; ctx.fillStyle = '#cfe3ee';
+  const s = log.slice(-18); ctx.fillText(s, 20, 160);
+  ctx.font = '20px system-ui'; ctx.fillText('Órdenes ejecutadas', 20, 200);
+  tex.needsUpdate = true;
+}
+
+const prev = {};
+function pollPads(session) {
+  for (const src of session.inputSources) {
+    const gp = src.gamepad; if (!gp) continue;
+    const p = prev[src.handedness] || (prev[src.handedness] = {});
+    const ax = gp.axes[2] || 0, ay = gp.axes[3] || 0;
+    const now = {
+      F: ay < -.6 || (gp.buttons[0] && gp.buttons[0].pressed),
+      L: ax < -.6, R: ax > .6,
+      reset: gp.buttons[4] && gp.buttons[4].pressed,
+      swap: gp.buttons[5] && gp.buttons[5].pressed
+    };
+    if (now.F && !p.F) act('F');
+    if (now.L && !p.L) act('L');
+    if (now.R && !p.R) act('R');
+    if (now.reset && !p.reset) reset();
+    if (now.swap && !p.swap) loadMap(mapKey === 'A' ? 'B' : 'A');
+    Object.assign(p, now);
+  }
+}
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = clock.getDelta();
+  const s = renderer.xr.getSession();
+  if (s) pollPads(s);
+  if (anim) {
+    anim.t = Math.min(1, anim.t + dt/0.3);
+    const k = anim.t, f = anim.from, t = anim.to;
+    rig.position.x = f.x + (t.x - f.x)*k; rig.position.z = f.z + (t.z - f.z)*k;
+    rig.rotation.y = f.yaw + (t.yaw - f.yaw)*k;
+    if (k === 1) {
+      anim = null;
+      if (cell(gx, gz) === 'E') { won = true; draw(); } else draw();
+    }
+  }
+  renderer.render(scene, camera);
+});
+
+addEventListener('keydown', e => {
+  if (e.key === 'ArrowUp') act('F');
+  if (e.key === 'ArrowLeft') act('L');
+  if (e.key === 'ArrowRight') act('R');
+  if (e.key.toLowerCase() === 'r') reset();
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+document.getElementById('bA').onclick = () => loadMap('A');
+document.getElementById('bB').onclick = () => loadMap('B');
+document.getElementById('bR').onclick = reset;
+
+const vr = document.getElementById('vr');
+if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
+  if (!ok) return; vr.disabled = false;
+  vr.onclick = async () => {
+    const s = await navigator.xr.requestSession('immersive-vr', {optionalFeatures: ['local-floor']});
+    renderer.xr.setSession(s);
+  };
+});
+loadMap('A');
+</script>
+</body>
+</html>
