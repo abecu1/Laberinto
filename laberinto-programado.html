@@ -17,6 +17,7 @@
   <button id="vr" disabled>Entrar en VR</button>
   <button id="bA">Laberinto A</button>
   <button id="bB">Laberinto B</button>
+  <button id="bC">Laberinto C (reto)</button>
   <button id="bR">Reiniciar</button>
 </div>
 <div id="ayuda">Teclado: ↑ avanzar, ← → girar, R reiniciar. En las Quest: palanca arriba o gatillo = avanzar, palanca izquierda/derecha = girar, A/X = reiniciar, B/Y = cambiar laberinto.</div>
@@ -40,8 +41,21 @@ const MAPS = {
     "#.#...#",
     "#.#.###",
     "#S...##",
-    "#######"]}
+    "#######"]},
+  C: {dir: 0, color: 0x7a5ca8, rows: [
+    "###########",
+    "#...#...#E#",
+    "#.#.#.#.#.#",
+    "#.#.#.#...#",
+    "#.###.#####",
+    "#...#.#...#",
+    "#.#.#.###.#",
+    "#.#.#...#.#",
+    "#.#.###.#.#",
+    "#S#.......#",
+    "###########"]}
 };
+const NEXT = {A: 'B', B: 'C', C: 'A'};
 const DX = [0,1,0,-1], DZ = [-1,0,1,0];
 
 const renderer = new THREE.WebGLRenderer({antialias:true});
@@ -53,7 +67,7 @@ document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x12202b);
-scene.fog = new THREE.Fog(0x12202b, 4, 16);
+scene.fog = new THREE.Fog(0x12202b, 4, 22);
 const rig = new THREE.Group();
 const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.05, 50);
 camera.position.y = 1.6;
@@ -86,10 +100,38 @@ function loadMap(k) {
     if (ch === 'E') {
       const e = new THREE.Mesh(new THREE.CylinderGeometry(.6,.6,.05,32), new THREE.MeshBasicMaterial({color: 0x7dff9b}));
       e.position.set(c*CELL, .03, r*CELL); world.add(e);
+      addLogo(m.rows, r, c);
       const l = new THREE.PointLight(0x7dff9b, 1.5, 5); l.position.set(c*CELL, 1.2, r*CELL); world.add(l);
     }
   }));
   reset();
+}
+function addLogo(rows, r, c) {
+  // Pared del fondo: la que queda enfrente de quien entra en la salida
+  let o = null;
+  for (let k = 0; k < 4; k++) if (rows[r+DZ[k]][c+DX[k]] !== '#') o = [DX[k], DZ[k]];
+  if (!o) return;
+  const g = new THREE.Group();
+  g.position.set(c*CELL - o[0]*(CELL/2 - .02), 1.4, r*CELL - o[1]*(CELL/2 - .02));
+  g.rotation.y = Math.atan2(o[0], o[1]);
+  world.add(g);
+  const put = (img, w, h) => {
+    const k = Math.min(1.6/w, 1.2/h); w *= k; h *= k;
+    const back = new THREE.Mesh(new THREE.PlaneGeometry(w+.15, h+.15), new THREE.MeshBasicMaterial({color: 0xffffff}));
+    const t = new THREE.Texture(img); t.needsUpdate = true;
+    const logo = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({map: t, transparent: true}));
+    logo.position.z = .01; g.add(back, logo);
+  };
+  const img = new Image();
+  img.onload = () => put(img, img.width, img.height);
+  img.onerror = () => { // sin logo.png: rótulo de texto
+    const cn = document.createElement('canvas'); cn.width = 512; cn.height = 256;
+    const x = cn.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0,0,512,256);
+    x.fillStyle = '#12202b'; x.textAlign = 'center'; x.font = '700 56px system-ui';
+    x.fillText('IES', 256, 100); x.font = '700 48px system-ui'; x.fillText('Carolina Coronado', 256, 170);
+    put(cn, 512, 256);
+  };
+  img.src = 'logo.png';
 }
 function reset() {
   const m = MAPS[mapKey];
@@ -140,7 +182,7 @@ function pollPads(session) {
     if (now.L && !p.L) act('L');
     if (now.R && !p.R) act('R');
     if (now.reset && !p.reset) reset();
-    if (now.swap && !p.swap) loadMap(mapKey === 'A' ? 'B' : 'A');
+    if (now.swap && !p.swap) loadMap(NEXT[mapKey]);
     Object.assign(p, now);
   }
 }
@@ -175,6 +217,7 @@ addEventListener('resize', () => {
 });
 document.getElementById('bA').onclick = () => loadMap('A');
 document.getElementById('bB').onclick = () => loadMap('B');
+document.getElementById('bC').onclick = () => loadMap('C');
 document.getElementById('bR').onclick = reset;
 
 const vr = document.getElementById('vr');
